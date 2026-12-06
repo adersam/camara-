@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Foto y Compartir</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Foto Física">
+<style>
+body{margin:0;height:100dvh;display:flex;flex-direction:column;gap:12px;padding:16px;box-sizing:border-box;font-family:system-ui,sans-serif;background:#000;color:#fff;text-align:center}
+video{flex:1;min-height:0;width:100%;object-fit:contain}
+#stage{flex:1;min-height:0;position:relative}
+#stage img{width:100%;height:100%;object-fit:contain}
+button{padding:18px;border:0;border-radius:14px;font-size:20px;background:#2563eb;color:#fff}
+#share{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:85%;background:#16a34a;font-size:28px;padding:30px;box-shadow:0 6px 24px #000a}
+#again{position:absolute;top:8px;right:8px;width:56px;height:56px;padding:0;border-radius:50%;background:#000b;font-size:30px;line-height:1}
+p{margin:0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline muted></video>
+<div id="stage" hidden>
+<img id="preview" alt="Tu foto">
+<button id="again" aria-label="Tomar otra foto">✕</button>
+<button id="share">📤 COMPARTIR</button>
+</div>
+<p id="msg" role="status">Abriendo cámara 0.6x…</p>
+<button id="lens" hidden>🔄 Cambiar lente</button>
+<button id="shot" disabled>📷 Tomar foto (0.6x)</button>
+<button id="retry" hidden>Reintentar cámara</button>
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video');
+let stream, foto;
+const PROMPT = 'Resuélveme este problema de física de forma directa, limpia y lista para copiar, sin rodeos ni explicaciones largas. Muestra fórmula, sustitución con unidades y respuesta final clara.';
+
+const stop = () => stream?.getTracks().forEach(t => t.stop());
+const open = v => navigator.mediaDevices.getUserMedia({ video: { ...v, width: { ideal: 4096 }, height: { ideal: 3072 } } });
+
+let backs = [], idx = 0, viaZoom = false;
+const KEY = 'lente-0.6x';
+
+async function ultraWide() {
+  backs = []; idx = 0; viaZoom = false;
+  stream = await open({ facingMode: 'environment', zoom: true });
+  const track = stream.getVideoTracks()[0];
+  // Opción 1: la cámara permite bajar el zoom a 0.6
+  const zoom = track.getCapabilities?.().zoom;
+  if (zoom && zoom.min < 1) {
+    await track.applyConstraints({ advanced: [{ zoom: Math.max(0.6, zoom.min) }] });
+    if (track.getSettings().zoom < 1) { viaZoom = true; return; }
+  }
+  // Opción 2: elegir entre las cámaras traseras (se recuerda la elegida)
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  const traseras = cams.filter(d => /back|rear|trasera|posterior/i.test(d.label));
+  backs = traseras.length ? traseras : cams.filter(d => !/front|user|frontal|delantera|selfie/i.test(d.label));
+  if (!backs.length) throw new Error('No se encontró una cámara trasera.');
+  const actual = track.getSettings().deviceId;
+  idx = Math.max(0, backs.findIndex(d => d.deviceId === actual));
+  let saved = null;
+  try { saved = localStorage.getItem(KEY); } catch (e) {}
+  let want = backs.findIndex(d => /ultra/i.test(d.label));
+  if (want < 0 && saved) want = backs.findIndex(d => d.deviceId === saved);
+  if (want >= 0 && want !== idx) { idx = want; await openLens(); }
+}
+
+async function openLens() {
+  stop();
+  stream = await open({ deviceId: { exact: backs[idx].deviceId } });
+  video.srcObject = stream;
+  await video.play();
+  try { localStorage.setItem(KEY, backs[idx].deviceId); } catch (e) {}
+  showLens();
+}
+
+function showLens() {
+  $('lens').hidden = viaZoom || backs.length < 2;
+  $('lens').textContent = '🔄 Cambiar lente (' + (idx + 1) + '/' + backs.length + ')';
+  $('msg').textContent = viaZoom ? '' : 'Si no ves la 0.6x, toca Cambiar lente.';
+}
+
+async function start() {
+  stop();
+  $('shot').disabled = true;
+  $('shot').hidden = video.hidden = false;
+  $('stage').hidden = $('retry').hidden = $('lens').hidden = true;
+  $('msg').textContent = 'Abriendo cámara 0.6x…';
+  try {
+    await ultraWide();
+    video.srcObject = stream;
+    await video.play();
+    $('shot').disabled = false;
+    showLens();
+  } catch (err) {
+    stop();
+    $('msg').textContent = 'No se pudo abrir la cámara 0.6x: ' + err.message;
+    $('retry').hidden = false;
+  }
+}
+
+async function share() {
+  try {
+    try { await navigator.clipboard.writeText(PROMPT); } catch (e) {}
+    const data = { files: [foto], text: PROMPT };
+    if (!navigator.canShare?.(data)) throw new Error('este navegador no permite compartir fotos');
+    await navigator.share(data);
+  } catch (err) {
+    if (err.name !== 'AbortError') $('msg').textContent = 'Toca COMPARTIR de nuevo. Detalle: ' + err.message;
+  }
+}
+
+$('lens').onclick = async () => {
+  $('lens').disabled = true;
+  try { idx = (idx + 1) % backs.length; await openLens(); }
+  catch (err) { $('msg').textContent = 'No se pudo abrir ese lente: ' + err.message; }
+  $('lens').disabled = false;
+};
+
+$('shot').onclick = () => {
+  $('shot').disabled = true;
+  const c = document.createElement('canvas');
+  c.width = video.videoWidth;
+  c.height = video.videoHeight;
+  c.getContext('2d').drawImage(video, 0, 0);
+  c.toBlob(b => {
+    foto = new File([b], 'foto-' + Date.now() + '.jpg', { type: 'image/jpeg' });
+    $('preview').src = c.toDataURL('image/jpeg', 0.92);
+    stop();
+    video.hidden = $('shot').hidden = $('lens').hidden = true;
+    $('msg').textContent = '';
+    $('stage').hidden = false;
+  }, 'image/jpeg', 0.92);
+};
+$('share').onclick = share;
+$('again').onclick = $('retry').onclick = start;
+start();
+</script>
+</body>
+</html>
